@@ -5,4 +5,5 @@
 set -a
 source "$(dirname "$0")/.env" 2>/dev/null || true
 set +a
-exec sg docker -c "/usr/bin/node /home/jkeyser/nanoclaw/dist/index.js"
+# Resolve the release link so Node argv and import.meta.url identify the same file.
+exec sg docker -c '/usr/bin/node "$(readlink -e /home/jkeyser/nanoclaw/dist/index.js)"'
