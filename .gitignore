@@ -1,8 +1,8 @@
 # Dependencies
-node_modules/
+node_modules
 .npm-cache/
 # Build output
-dist/
+dist
 coverage/
 
 # Local data & auth
