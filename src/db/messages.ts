@@ -108,6 +108,35 @@ export function setLastGroupSync(): void {
 }
 
 /**
+ * Timestamp to store a message under. The read cursors only move forward, so a
+ * message stored at or before the newest one would never be read. That happens
+ * because channels report whole seconds and deliver late: a second message in
+ * the same second, or one that arrives just after an agent event. Those move
+ * to just after the newest message. A redelivered message keeps its place.
+ */
+function cursorSafeTimestamp(msg: {
+  id: string;
+  chat_jid: string;
+  timestamp: string;
+}): string {
+  const stored = db
+    .prepare('SELECT timestamp FROM messages WHERE id = ? AND chat_jid = ?')
+    .get(msg.id, msg.chat_jid) as { timestamp: string } | undefined;
+  if (stored) {
+    return msg.timestamp > stored.timestamp ? msg.timestamp : stored.timestamp;
+  }
+
+  const { newest } = db
+    .prepare('SELECT MAX(timestamp) AS newest FROM messages')
+    .get() as { newest: string | null };
+  if (newest === null || msg.timestamp > newest) return msg.timestamp;
+  const newestMs = Date.parse(newest);
+  return Number.isNaN(newestMs)
+    ? msg.timestamp
+    : new Date(newestMs + 1).toISOString();
+}
+
+/**
  * Store a message with full content.
  * Only call this for registered groups where message history is needed.
  */
@@ -120,7 +149,7 @@ export function storeMessage(msg: NewMessage): void {
     msg.sender,
     msg.sender_name,
     msg.content,
-    msg.timestamp,
+    cursorSafeTimestamp(msg),
     msg.is_from_me ? 1 : 0,
     msg.is_bot_message ? 1 : 0,
   );
@@ -147,7 +176,7 @@ export function storeMessageDirect(msg: {
     msg.sender,
     msg.sender_name,
     msg.content,
-    msg.timestamp,
+    cursorSafeTimestamp(msg),
     msg.is_from_me ? 1 : 0,
     msg.is_bot_message ? 1 : 0,
   );

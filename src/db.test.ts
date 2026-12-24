@@ -147,6 +147,54 @@ describe('storeMessage', () => {
     expect(messages).toHaveLength(1);
     expect(messages[0].content).toBe('updated');
   });
+
+  describe('messages stored behind the read cursor', () => {
+    const send = (id: string, timestamp: string, chat = 'tg:1') =>
+      store({
+        id,
+        chat_jid: chat,
+        sender: '1',
+        sender_name: 'Alice',
+        content: id,
+        timestamp,
+      });
+    const read = (since: string) =>
+      getNewMessages(['tg:1', 'tg:2'], since, 'Andy');
+
+    beforeEach(() => {
+      storeChatMetadata('tg:1', '2024-01-01T00:00:00.000Z');
+      storeChatMetadata('tg:2', '2024-01-01T00:00:00.000Z');
+    });
+
+    it('delivers a second message sent in the same second', () => {
+      send('first', '2024-01-01T00:00:05.000Z');
+      const { newTimestamp } = read('');
+      send('second', '2024-01-01T00:00:05.000Z');
+
+      expect(read(newTimestamp).messages.map((m) => m.id)).toEqual(['second']);
+      expect(
+        getMessagesSince('tg:1', newTimestamp, 'Andy').map((m) => m.id),
+      ).toEqual(['second']);
+    });
+
+    it('delivers a message that arrives after a newer one in any chat', () => {
+      send('agent-event', '2024-01-01T00:00:05.700Z', 'tg:2');
+      const { newTimestamp } = read('');
+      send('late', '2024-01-01T00:00:04.000Z');
+
+      expect(read(newTimestamp).messages.map((m) => m.id)).toEqual(['late']);
+    });
+
+    it('does not deliver a redelivered message twice', () => {
+      send('first', '2024-01-01T00:00:05.000Z');
+      send('second', '2024-01-01T00:00:05.000Z');
+      const { newTimestamp } = read('');
+      send('first', '2024-01-01T00:00:05.000Z');
+      send('second', '2024-01-01T00:00:05.000Z');
+
+      expect(read(newTimestamp).messages).toEqual([]);
+    });
+  });
 });
 
 // --- getMessagesSince ---

@@ -10,6 +10,7 @@ import {
 import {
   getAllTasks,
   getDueTasks,
+  getTaskById,
   logTaskRun,
   updateTask,
   updateTaskAfterRun,
@@ -278,6 +279,13 @@ export async function runScheduledTask(
     completedAt,
   };
 
+  // The agent can cancel or reschedule its own task while it runs.
+  const current = getTaskById(task.id);
+  if (!current) {
+    log.info('Task was cancelled during its run');
+    return { result, error };
+  }
+
   logTaskRun({
     task_id: task.id,
     run_at: completedAt,
@@ -287,7 +295,10 @@ export async function runScheduledTask(
     error,
   });
 
-  const nextRun = computeNextRun(task);
+  const nextRun =
+    current.next_run !== task.next_run
+      ? current.next_run
+      : computeNextRun(task);
   const resultSummary = error
     ? `Error: ${error}`
     : result
@@ -342,7 +353,14 @@ export function startSchedulerLoop(deps: SchedulerDependencies): void {
       for (const task of dueTasks) {
         logger.info({ taskId: task.id }, 'Polling loop: enqueueing due task');
         deps.queue.enqueueTask(task.chat_jid, task.id, async () => {
-          await runScheduledTask(task, deps);
+          // It may have waited behind a long conversation. Skip it if it was
+          // cancelled, paused or moved to a later time meanwhile.
+          const current = getDueTasks().find((t) => t.id === task.id);
+          if (!current) {
+            logger.info({ taskId: task.id }, 'Queued task is no longer due');
+            return;
+          }
+          await runScheduledTask(current, deps);
         });
       }
       consecutiveErrors = 0;

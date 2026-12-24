@@ -17,8 +17,21 @@ vi.mock('./group-folder.js', () => ({
 }));
 
 import fs from 'fs';
-import { _initTestDatabase, createTask as dbCreateTask } from './db/index.js';
-import { computeNextRun, runScheduledTask } from './task-scheduler.js';
+import {
+  _initTestDatabase,
+  createTask as dbCreateTask,
+  deleteTask,
+  getTaskById,
+  updateTask,
+} from './db/index.js';
+import { SCHEDULER_POLL_INTERVAL } from './config.js';
+import { processTaskIpc } from './ipc.js';
+import type { IpcDeps } from './ipc.js';
+import {
+  computeNextRun,
+  runScheduledTask,
+  startSchedulerLoop,
+} from './task-scheduler.js';
 import { runContainerAgent } from './container-runner.js';
 import type { SchedulerDependencies } from './task-scheduler.js';
 import type { ScheduledTask } from './types.js';
@@ -315,6 +328,92 @@ describe('task scheduler', () => {
         'ceo@g.us',
         'Documentation reviewed',
       );
+    });
+  });
+
+  describe('tasks changed after they became due', () => {
+    const later = () => new Date(Date.now() + 3_600_000).toISOString();
+    const reschedule = (taskId: string, at: string) =>
+      processTaskIpc(
+        {
+          type: 'update_task',
+          taskId,
+          schedule_type: 'once',
+          schedule_value: at,
+        },
+        'main',
+        true,
+        { registeredGroups: () => ({}) } as unknown as IpcDeps,
+      );
+
+    beforeEach(() => {
+      vi.mocked(runContainerAgent).mockReset();
+      vi.mocked(runContainerAgent).mockResolvedValue({
+        status: 'success',
+        result: null,
+      });
+    });
+
+    it('moves a one-time task to its new time', async () => {
+      const task = makeTask();
+      const at = later();
+      await reschedule(task.id, at);
+      expect(getTaskById(task.id)?.next_run).toBe(at);
+
+      await reschedule(task.id, 'tomorrow-ish');
+      expect(getTaskById(task.id)?.schedule_value).toBe(at);
+    });
+
+    it('keeps a one-time task that reschedules itself while running', async () => {
+      const task = makeTask();
+      const at = later();
+      vi.mocked(runContainerAgent).mockImplementation(async () => {
+        await reschedule(task.id, at);
+        return { status: 'success', result: null };
+      });
+      await runScheduledTask(task, makeDeps());
+      expect(getTaskById(task.id)).toMatchObject({
+        status: 'active',
+        next_run: at,
+      });
+    });
+
+    it('returns the result of a task that cancels itself while running', async () => {
+      const task = makeTask({
+        schedule_type: 'interval',
+        schedule_value: '60000',
+      });
+      vi.mocked(runContainerAgent).mockImplementation(async () => {
+        deleteTask(task.id);
+        return { status: 'success', result: 'Done, stopping' };
+      });
+      await expect(runScheduledTask(task, makeDeps())).resolves.toEqual({
+        result: 'Done, stopping',
+        error: null,
+      });
+    });
+
+    it.each([
+      ['cancelled', (id: string) => deleteTask(id)],
+      ['paused', (id: string) => updateTask(id, { status: 'paused' })],
+      ['rescheduled', (id: string) => updateTask(id, { next_run: later() })],
+    ])('does not run a queued task that was %s', async (_name, change) => {
+      const changed = makeTask();
+      const kept = makeTask();
+      const queued = new Map<string, () => Promise<void>>();
+      const deps = makeDeps();
+      vi.mocked(deps.queue.enqueueTask).mockImplementation((_jid, id, fn) => {
+        queued.set(id, fn);
+      });
+      startSchedulerLoop(deps);
+      vi.advanceTimersByTime(SCHEDULER_POLL_INTERVAL);
+
+      change(changed.id);
+      await queued.get(changed.id)!();
+      expect(runContainerAgent).not.toHaveBeenCalled();
+      await queued.get(kept.id)!();
+      expect(runContainerAgent).toHaveBeenCalledTimes(1);
+      vi.clearAllTimers();
     });
   });
 });
