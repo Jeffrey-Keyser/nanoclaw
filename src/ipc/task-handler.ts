@@ -310,8 +310,16 @@ export async function handleTaskIpc(
             updates.next_run = date.toISOString();
           }
           // The scheduler only runs active tasks, and a one-time task that has
-          // run is completed. Paused tasks stay paused.
-          if (task.status === 'completed') updates.status = 'active';
+          // run is completed or failed. A new time starts it again. An edit
+          // that repeats the time it ran at must not. Paused tasks stay paused.
+          if (task.status === 'completed' || task.status === 'failed') {
+            const ranAt = new Date(task.schedule_value).getTime();
+            if (new Date(updates.next_run!).getTime() === ranAt) {
+              delete updates.next_run;
+            } else {
+              updates.status = 'active';
+            }
+          }
         }
 
         updateTask(data.taskId, updates);

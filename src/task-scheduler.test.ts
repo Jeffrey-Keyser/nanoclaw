@@ -21,6 +21,7 @@ import {
   _initTestDatabase,
   createTask as dbCreateTask,
   deleteTask,
+  getDueTasks,
   getTaskById,
   updateTask,
 } from './db/index.js';
@@ -371,6 +372,49 @@ describe('task scheduler', () => {
 
       await reschedule(task.id, 'tomorrow-ish');
       expect(getTaskById(task.id)?.status).toBe('completed');
+
+      const at = later();
+      await reschedule(task.id, at);
+      expect(getTaskById(task.id)).toMatchObject({
+        status: 'active',
+        next_run: at,
+      });
+    });
+
+    it('does not run a finished one-time task again when an edit repeats its old time', async () => {
+      const at = new Date(Date.now() - 60_000).toISOString();
+      const task = makeTask({ schedule_value: at, next_run: at });
+      await runScheduledTask(task, makeDeps());
+
+      await processTaskIpc(
+        {
+          type: 'update_task',
+          taskId: task.id,
+          prompt: 'Check the weather in Milwaukee',
+          schedule_type: 'once',
+          schedule_value: at,
+        },
+        'main',
+        true,
+        { registeredGroups: () => ({}) } as unknown as IpcDeps,
+      );
+      expect(getTaskById(task.id)).toMatchObject({
+        prompt: 'Check the weather in Milwaukee',
+        status: 'completed',
+        next_run: null,
+      });
+      expect(getDueTasks()).toEqual([]);
+    });
+
+    it('runs a failed one-time task again when it gets a new time', async () => {
+      vi.mocked(runContainerAgent).mockResolvedValue({
+        status: 'error',
+        result: null,
+        error: 'boom',
+      });
+      const task = makeTask();
+      await runScheduledTask(task, makeDeps());
+      expect(getTaskById(task.id)?.status).toBe('failed');
 
       const at = later();
       await reschedule(task.id, at);
