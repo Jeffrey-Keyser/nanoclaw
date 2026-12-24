@@ -309,7 +309,7 @@ server.tool(
 
 server.tool(
   'resume_task',
-  'Resume a paused task.',
+  'Resume a paused task. A one-time task that has already run needs a new time through update_task instead.',
   { task_id: z.string().describe('The task ID to resume') },
   async (args) => {
     const data = {

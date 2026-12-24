@@ -204,6 +204,14 @@ export async function handleTaskIpc(
       if (data.taskId) {
         const task = getTaskById(data.taskId);
         if (task && (isMain || task.group_folder === sourceGroup)) {
+          // Without a next run it would be listed as active and never run.
+          if (task.next_run === null) {
+            _log.warn(
+              { taskId: data.taskId, status: task.status },
+              'Task has already run, it needs a new time to run again',
+            );
+            break;
+          }
           updateTask(data.taskId, { status: 'active' });
           _log.info(
             { taskId: data.taskId, sourceGroup },
@@ -311,14 +319,23 @@ export async function handleTaskIpc(
           }
           // The scheduler only runs active tasks, and a one-time task that has
           // run is completed or failed. A new time starts it again. An edit
-          // that repeats the time it ran at must not. Paused tasks stay paused.
-          if (task.status === 'completed' || task.status === 'failed') {
-            const ranAt = new Date(task.schedule_value).getTime();
-            if (new Date(updates.next_run!).getTime() === ranAt) {
-              delete updates.next_run;
-            } else {
-              updates.status = 'active';
-            }
+          // that repeats the time it ran at, or goes back to it, must not.
+          // Paused tasks stay paused.
+          const finished =
+            task.status === 'completed' || task.status === 'failed';
+          const newTime = new Date(updates.next_run!).getTime();
+          const alreadyRan =
+            task.schedule_type === 'once' &&
+            updatedTask.schedule_type === 'once' &&
+            ((finished &&
+              newTime === new Date(task.schedule_value).getTime()) ||
+              (task.last_run !== null &&
+                newTime <= new Date(task.last_run).getTime()));
+          if (alreadyRan) {
+            updates.next_run = null;
+            if (task.status === 'active') updates.status = 'completed';
+          } else if (finished) {
+            updates.status = 'active';
           }
         }
 

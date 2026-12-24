@@ -424,6 +424,59 @@ describe('task scheduler', () => {
       });
     });
 
+    describe.each([
+      ['finished', 'completed'],
+      ['failed', 'failed'],
+    ] as const)('a %s one-time task', (_name, status) => {
+      const at = () => new Date(Date.now() - 60_000).toISOString();
+      const send = (type: string, taskId: string) =>
+        processTaskIpc({ type, taskId }, 'main', true, {
+          registeredGroups: () => ({}),
+        } as unknown as IpcDeps);
+      const ran = async (time: string) => {
+        if (status === 'failed') {
+          vi.mocked(runContainerAgent).mockResolvedValue({
+            status: 'error',
+            result: null,
+            error: 'boom',
+          });
+        }
+        const task = makeTask({ schedule_value: time, next_run: time });
+        await runScheduledTask(task, makeDeps());
+        return task.id;
+      };
+
+      it('is not listed as active by resume_task, which could not make it run', async () => {
+        const id = await ran(at());
+        await send('resume_task', id);
+        expect(getTaskById(id)).toMatchObject({ status, next_run: null });
+      });
+
+      it.each(['resume_task', 'pause_task'])(
+        'does not run again when %s comes before its old time is repeated',
+        async (type) => {
+          const time = at();
+          const id = await ran(time);
+          await send(type, id);
+          await reschedule(id, time);
+          await send('resume_task', id);
+          expect(getDueTasks()).toEqual([]);
+        },
+      );
+
+      it('does not run again when it is moved to a new time and back', async () => {
+        const time = at();
+        const id = await ran(time);
+        await reschedule(id, later());
+        await reschedule(id, time);
+        expect(getTaskById(id)).toMatchObject({
+          status: 'completed',
+          next_run: null,
+        });
+        expect(getDueTasks()).toEqual([]);
+      });
+    });
+
     it('leaves a paused task paused when it gets a new time', async () => {
       const task = makeTask({ status: 'paused' });
       await reschedule(task.id, later());
