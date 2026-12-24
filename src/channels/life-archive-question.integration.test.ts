@@ -119,7 +119,6 @@ function jsonRes(body: unknown, status: number): Response {
 }
 
 function successBody(
-  threadKey: string,
   answer: string,
   overrides: Record<string, unknown> = {},
   status: number,
@@ -128,11 +127,11 @@ function successBody(
   return {
     success: true,
     data: {
-      threadKey,
-      turnId: 'turn-1',
+      threadId: '11111111-1111-4111-8111-111111111111',
+      turnId: '22222222-2222-4222-8222-222222222222',
       answer,
-      generation: 'gen-1',
-      entryCount: 2,
+      generation: 0,
+      totalEntriesConsidered: 2,
       replayed: false,
       ...overrides,
     },
@@ -215,9 +214,7 @@ describe('life-archive-question integration (production handler + real forwarder
     setLifeEnv();
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        jsonRes(successBody('telegram:111', 'The archive remembers.'), 201),
-      );
+      .mockResolvedValue(jsonRes(successBody('The archive remembers.'), 201));
     const opts = admittedOpts();
     const ch = new TelegramChannel('token123', opts);
     await ch.connect();
@@ -253,10 +250,11 @@ describe('life-archive-question integration (production handler + real forwarder
 
   it('submits sequential questions with one thread key and distinct message keys', async () => {
     setLifeEnv();
-    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
-      async (_url: any) =>
-        jsonRes(successBody('telegram:111', 'answer'), 201),
-    );
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (_url: any) =>
+        jsonRes(successBody('answer'), 201),
+      );
     const opts = admittedOpts();
     const ch = new TelegramChannel('token123', opts);
     await ch.connect();
@@ -290,10 +288,7 @@ describe('life-archive-question integration (production handler + real forwarder
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
       .mockResolvedValue(
-        jsonRes(
-          successBody('telegram:111', 'Stored answer.', { replayed: true }),
-          200,
-        ),
+        jsonRes(successBody('Stored answer.', { replayed: true }), 200),
       );
     const opts = admittedOpts();
     const ch = new TelegramChannel('token123', opts);
@@ -317,9 +312,7 @@ describe('life-archive-question integration (production handler + real forwarder
     const longAnswer = 'x'.repeat(4096) + 'y'.repeat(100) + 'END';
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        jsonRes(successBody('telegram:111', longAnswer), 201),
-      );
+      .mockResolvedValue(jsonRes(successBody(longAnswer), 201));
     const opts = admittedOpts();
     const ch = new TelegramChannel('token123', opts);
     await ch.connect();
@@ -339,7 +332,7 @@ describe('life-archive-question integration (production handler + real forwarder
     setLifeEnv();
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(jsonRes(successBody('telegram:111', 'a'), 201));
+      .mockResolvedValue(jsonRes(successBody('a'), 201));
 
     for (const groups of [{}, { 'tg:111': { folder: 'ops' } as any }]) {
       const opts = makeOpts();
@@ -375,7 +368,7 @@ describe('life-archive-question integration (production handler + real forwarder
     setLifeEnv();
     const fetchSpy = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(jsonRes(successBody('telegram:111', 'a'), 201));
+      .mockResolvedValue(jsonRes(successBody('a'), 201));
     const opts = admittedOpts();
     const ch = new TelegramChannel('token123', opts);
     await ch.connect();
@@ -394,7 +387,7 @@ describe('life-archive-question integration (production handler + real forwarder
     delete process.env.LIFE_API_TOKEN;
     const fetchSpy2 = vi
       .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(jsonRes(successBody('telegram:111', 'a'), 201));
+      .mockResolvedValue(jsonRes(successBody('a'), 201));
     const opts2 = admittedOpts();
     const ch2 = new TelegramChannel('token123', opts2);
     await ch2.connect();

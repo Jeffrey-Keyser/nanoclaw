@@ -70,11 +70,7 @@ export function buildSourceMessageKey(
 export function splitArchiveAnswerParts(answer: string): string[] {
   if (answer.length <= TELEGRAM_ARCHIVE_ANSWER_MAX_LENGTH) return [answer];
   const parts: string[] = [];
-  for (
-    let i = 0;
-    i < answer.length;
-    i += TELEGRAM_ARCHIVE_ANSWER_MAX_LENGTH
-  ) {
+  for (let i = 0; i < answer.length; i += TELEGRAM_ARCHIVE_ANSWER_MAX_LENGTH) {
     parts.push(answer.slice(i, i + TELEGRAM_ARCHIVE_ANSWER_MAX_LENGTH));
   }
   return parts;
@@ -109,20 +105,6 @@ async function readJsonBody(res: Response): Promise<Record<string, unknown>> {
 
 function nonEmptyString(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
-}
-
-function entryCountFromData(data: Record<string, unknown>): number | undefined {
-  for (const key of ['entryCount', 'entry_count', 'entriesCount']) {
-    const value = data[key];
-    if (
-      typeof value === 'number' &&
-      Number.isInteger(value) &&
-      value >= 0
-    ) {
-      return value;
-    }
-  }
-  return undefined;
 }
 
 export async function forwardArchiveQuestion(
@@ -240,57 +222,20 @@ export async function forwardArchiveQuestion(
   }
   const record = data as Record<string, unknown>;
 
-  const threadKey = record['threadKey'] ?? record['sourceThreadKey'];
-  if (!nonEmptyString(threadKey)) {
-    logger.warn(
-      { code: 'missing_thread_key', status: res.status },
-      'Life archive question missing thread identity',
-    );
-    return { outcome: 'unconfirmed', code: 'missing_thread_key' };
+  for (const [field, code] of [
+    ['threadId', 'missing_thread_id'],
+    ['turnId', 'missing_turn_id'],
+    ['answer', 'missing_answer'],
+  ] as const) {
+    if (!nonEmptyString(record[field])) {
+      logger.warn(
+        { code, status: res.status },
+        'Life archive question receipt is incomplete',
+      );
+      return { outcome: 'unconfirmed', code };
+    }
   }
-  if (threadKey !== sourceThreadKey) {
-    logger.warn(
-      { code: 'thread_mismatch', status: res.status },
-      'Life archive question thread mismatch',
-    );
-    return { outcome: 'unconfirmed', code: 'thread_mismatch' };
-  }
-
-  const turnId = record['turnId'] ?? record['turn_id'];
-  if (!nonEmptyString(turnId)) {
-    logger.warn(
-      { code: 'missing_turn_id', status: res.status },
-      'Life archive question missing turn identity',
-    );
-    return { outcome: 'unconfirmed', code: 'missing_turn_id' };
-  }
-
-  const answer = record['answer'];
-  if (!nonEmptyString(answer)) {
-    logger.warn(
-      { code: 'missing_answer', status: res.status },
-      'Life archive question missing answer',
-    );
-    return { outcome: 'unconfirmed', code: 'missing_answer' };
-  }
-
-  const generation = record['generation'];
-  if (!nonEmptyString(generation)) {
-    logger.warn(
-      { code: 'missing_generation', status: res.status },
-      'Life archive question missing generation',
-    );
-    return { outcome: 'unconfirmed', code: 'missing_generation' };
-  }
-
-  const entryCount = entryCountFromData(record);
-  if (entryCount === undefined) {
-    logger.warn(
-      { code: 'missing_entry_count', status: res.status },
-      'Life archive question missing entry count',
-    );
-    return { outcome: 'unconfirmed', code: 'missing_entry_count' };
-  }
+  const answer = record['answer'] as string;
 
   const replayed = record['replayed'] === true;
   if (res.status === 201 && !replayed) {

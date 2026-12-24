@@ -66,15 +66,16 @@ function jsonResponse(body: unknown, status: number): Response {
   });
 }
 
+// The shape Life's archive-questions route returns; it never repeats the source keys.
 function successData(overrides: Record<string, unknown> = {}) {
   return {
     success: true,
     data: {
-      threadKey: THREAD_KEY,
-      turnId: 'turn-1',
+      threadId: '11111111-1111-4111-8111-111111111111',
+      turnId: '22222222-2222-4222-8222-222222222222',
       answer: 'The archive remembers.',
-      generation: 'gen-1',
-      entryCount: 3,
+      generation: 0,
+      totalEntriesConsidered: 3,
       replayed: false,
       ...overrides,
     },
@@ -309,29 +310,15 @@ describe('life-archive-question forwarder', () => {
     expectNoSecrets();
   });
 
-  it('returns unconfirmed when thread, turn, answer, generation or entry count are missing', async () => {
+  it('returns unconfirmed when the thread, turn or answer is missing', async () => {
     const cases: Array<{ overrides: Record<string, unknown>; code: string }> = [
-      { overrides: { threadKey: undefined, sourceThreadKey: undefined }, code: 'missing_thread_key' },
+      { overrides: { threadId: undefined }, code: 'missing_thread_id' },
       { overrides: { turnId: '' }, code: 'missing_turn_id' },
       { overrides: { answer: '' }, code: 'missing_answer' },
-      { overrides: { generation: '' }, code: 'missing_generation' },
-      { overrides: { entryCount: undefined }, code: 'missing_entry_count' },
     ];
     for (const c of cases) {
-      const data: Record<string, unknown> = {
-        threadKey: THREAD_KEY,
-        turnId: 'turn-1',
-        answer: 'a',
-        generation: 'g',
-        entryCount: 1,
-        replayed: false,
-        ...c.overrides,
-      };
-      for (const k of Object.keys(c.overrides)) {
-        if (c.overrides[k] === undefined) delete data[k];
-      }
       const { fetchImpl } = recordingFetch(() =>
-        jsonResponse({ success: true, data }, 201),
+        jsonResponse(successData(c.overrides), 201),
       );
       const result = await forwardArchiveQuestion({
         fetchImpl,
@@ -343,22 +330,6 @@ describe('life-archive-question forwarder', () => {
       expect(result.outcome).toBe('unconfirmed');
       expect(result.code).toBe(c.code);
     }
-    expectNoSecrets();
-  });
-
-  it('returns unconfirmed on thread mismatch', async () => {
-    const { fetchImpl } = recordingFetch(() =>
-      jsonResponse(successData({ threadKey: 'telegram:999' }), 201),
-    );
-    const result = await forwardArchiveQuestion({
-      fetchImpl,
-      config: config(),
-      question: 'q',
-      sourceThreadKey: THREAD_KEY,
-      sourceMessageKey: MESSAGE_KEY,
-    });
-    expect(result.outcome).toBe('unconfirmed');
-    expect(result.code).toBe('thread_mismatch');
     expectNoSecrets();
   });
 

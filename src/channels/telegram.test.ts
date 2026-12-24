@@ -3979,15 +3979,15 @@ describe('TelegramChannel', () => {
       });
     }
 
-    function successBody(threadKey: string, answer: string, extra: Record<string, unknown> = {}) {
+    function successBody(answer: string, extra: Record<string, unknown> = {}) {
       return {
         success: true,
         data: {
-          threadKey,
-          turnId: 'turn-1',
+          threadId: '11111111-1111-4111-8111-111111111111',
+          turnId: '22222222-2222-4222-8222-222222222222',
           answer,
-          generation: 'gen-1',
-          entryCount: 2,
+          generation: 0,
+          totalEntriesConsidered: 2,
           replayed: false,
           ...extra,
         },
@@ -4016,7 +4016,7 @@ describe('TelegramChannel', () => {
       setLifeEnv();
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(jsonRes(successBody('telegram:111', 'The archive remembers.'), 201));
+        .mockResolvedValue(jsonRes(successBody('The archive remembers.'), 201));
       const opts = admittedOpts();
       const ch = new TelegramChannel('token123', opts);
       await ch.connect();
@@ -4048,7 +4048,7 @@ describe('TelegramChannel', () => {
       setLifeEnv();
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(jsonRes(successBody('telegram:111', 'answer'), 201));
+        .mockResolvedValue(jsonRes(successBody('answer'), 201));
       const opts = admittedOpts();
       const ch = new TelegramChannel('token123', opts);
       await ch.connect();
@@ -4078,7 +4078,7 @@ describe('TelegramChannel', () => {
       const replaySpy = vi
         .spyOn(globalThis, 'fetch')
         .mockResolvedValue(
-          jsonRes(successBody('telegram:111', 'Stored.', { replayed: true }), 200),
+          jsonRes(successBody('Stored.', { replayed: true }), 200),
         );
       const opts2 = admittedOpts();
       const ch2 = new TelegramChannel('token123', opts2);
@@ -4094,7 +4094,7 @@ describe('TelegramChannel', () => {
       setLifeEnv();
       const fetchSpy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(jsonRes(successBody('telegram:111', 'a'), 201));
+        .mockResolvedValue(jsonRes(successBody('a'), 201));
       const unregistered = makeOpts();
       (unregistered.registeredGroups as ReturnType<typeof vi.fn>).mockReturnValue({});
       const chU = new TelegramChannel('token123', unregistered);
@@ -4132,7 +4132,7 @@ describe('TelegramChannel', () => {
       clearLifeEnv();
       const fetchSpy2 = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(jsonRes(successBody('telegram:111', 'a'), 201));
+        .mockResolvedValue(jsonRes(successBody('a'), 201));
       const opts2 = admittedOpts();
       const ch2 = new TelegramChannel('token123', opts2);
       await ch2.connect();
@@ -4161,7 +4161,7 @@ describe('TelegramChannel', () => {
       const longAnswer = 'x'.repeat(4096) + 'y'.repeat(50) + 'END';
       const longSpy = vi
         .spyOn(globalThis, 'fetch')
-        .mockResolvedValue(jsonRes(successBody('telegram:111', longAnswer), 201));
+        .mockResolvedValue(jsonRes(successBody(longAnswer), 201));
       const opts2 = admittedOpts();
       const ch2 = new TelegramChannel('token123', opts2);
       await ch2.connect();

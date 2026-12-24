@@ -48,32 +48,32 @@ questions from one chat reuse the same continuing thread identity
 (`telegram:<chatId>`) with a distinct message identity per Telegram message.
 Redelivery preserves both identities and relies on Life's stored history.
 
-The nested envelope is validated, including thread and turn identities,
-generation, answer, and entry-count metadata:
+Life returns the receipt below (see `docs/external-archive-questions.md` in the
+Life repository). It does not repeat the source keys. The thread ID, turn ID and
+answer must be present:
 
 ```json
 {
   "success": true,
   "data": {
-    "threadKey": "telegram:111",
-    "turnId": "turn-1",
+    "threadId": "<uuid>",
+    "turnId": "<uuid>",
+    "generation": 0,
     "answer": "...",
-    "generation": "gen-1",
-    "entryCount": 3,
+    "totalEntriesConsidered": 3,
     "replayed": false
   }
 }
 ```
 
-- `201` with `data.replayed: false` plus matching thread key, turn ID,
-  non-empty answer and generation, and a non-negative entry count: new turn.
-- `200` with `data.replayed: true` plus the same validated fields:
+- `201` with `data.replayed: false`: new turn.
+- `200` with `data.replayed: true`:
   confirmed replay (both source identities are reused on redelivery).
 - `409` conflicts, `401`/`403` auth rejection, and `400`/`404`/`422`
   invalid payloads are confirmed rejections.
 - `5xx`, timeouts, transport failures, and malformed envelopes (missing
-  `success:true`, missing `data`, missing thread/turn/answer/generation/
-  entry-count fields, thread mismatch, unexpected status) are unconfirmed.
+  `success:true`, missing `data`, missing thread ID, turn ID or answer,
+  unexpected status) are unconfirmed.
 
 ## Replies
 
@@ -89,10 +89,8 @@ Concise replies never echo the submitted question:
   malformed/unexpected receipt.
 
 Diagnostics use fixed codes (`timeout`, `transport_error`, `auth_rejected`,
-`conflict`, `invalid_payload`, `malformed_envelope`, `missing_thread_key`,
-`missing_turn_id`, `missing_answer`, `missing_generation`,
-`missing_entry_count`, `thread_mismatch`, `server_error`,
-`unexpected_status`) with safe chat/message identifiers, without logging
+`conflict`, `invalid_payload`, `malformed_envelope`, `missing_thread_id`,
+`missing_turn_id`, `missing_answer`, `server_error`, `unexpected_status`) with safe chat/message identifiers, without logging
 credentials, question or answer bodies, source keys, or raw transport errors.
 
 ## Rollout and compatibility
