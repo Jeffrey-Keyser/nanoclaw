@@ -285,13 +285,22 @@ export async function handleTaskIpc(
               break;
             }
           } else if (updatedTask.schedule_type === 'interval') {
-            const ms = parseInt(updatedTask.schedule_value, 10);
-            if (!isNaN(ms) && ms > 0) {
-              updates.next_run = new Date(Date.now() + ms).toISOString();
+            const ms = Number(updatedTask.schedule_value);
+            if (!Number.isInteger(ms) || ms <= 0) {
+              _log.warn(
+                { taskId: data.taskId, value: updatedTask.schedule_value },
+                'Invalid interval in task update',
+              );
+              break;
             }
+            updates.next_run = new Date(Date.now() + ms).toISOString();
           } else if (updatedTask.schedule_type === 'once') {
+            // Date also reads "0 9 * * *" as a day in 2000.
             const date = new Date(updatedTask.schedule_value);
-            if (isNaN(date.getTime())) {
+            if (
+              isNaN(date.getTime()) ||
+              !/^\d{4}-\d{2}-\d{2}/.test(updatedTask.schedule_value)
+            ) {
               _log.warn(
                 { taskId: data.taskId, value: updatedTask.schedule_value },
                 'Invalid timestamp in task update',
@@ -300,6 +309,9 @@ export async function handleTaskIpc(
             }
             updates.next_run = date.toISOString();
           }
+          // The scheduler only runs active tasks, and a one-time task that has
+          // run is completed. Paused tasks stay paused.
+          if (task.status === 'completed') updates.status = 'active';
         }
 
         updateTask(data.taskId, updates);

@@ -364,6 +364,46 @@ describe('task scheduler', () => {
       expect(getTaskById(task.id)?.schedule_value).toBe(at);
     });
 
+    it('runs a finished one-time task again when it gets a new time', async () => {
+      const task = makeTask();
+      await runScheduledTask(task, makeDeps());
+      expect(getTaskById(task.id)?.status).toBe('completed');
+
+      await reschedule(task.id, 'tomorrow-ish');
+      expect(getTaskById(task.id)?.status).toBe('completed');
+
+      const at = later();
+      await reschedule(task.id, at);
+      expect(getTaskById(task.id)).toMatchObject({
+        status: 'active',
+        next_run: at,
+      });
+    });
+
+    it('leaves a paused task paused when it gets a new time', async () => {
+      const task = makeTask({ status: 'paused' });
+      await reschedule(task.id, later());
+      expect(getTaskById(task.id)?.status).toBe('paused');
+    });
+
+    it.each([
+      ['interval', '60000', '2099-12-25T15:30:00'],
+      ['once', '2099-12-25T15:30:00', '0 9 * * *'],
+    ] as const)(
+      'keeps an %s task when the new value does not fit',
+      async (type, value, wrong) => {
+        const task = makeTask({ schedule_type: type, schedule_value: value });
+        const before = getTaskById(task.id);
+        await processTaskIpc(
+          { type: 'update_task', taskId: task.id, schedule_value: wrong },
+          'main',
+          true,
+          { registeredGroups: () => ({}) } as unknown as IpcDeps,
+        );
+        expect(getTaskById(task.id)).toEqual(before);
+      },
+    );
+
     it('keeps a one-time task that reschedules itself while running', async () => {
       const task = makeTask();
       const at = later();
