@@ -38,7 +38,11 @@ import {
   OnChatMetadata,
   OnInboundMessage,
   RegisteredGroup,
+  SendError,
 } from '../types.js';
+
+const POLL_RESTART_MS = 5_000;
+const POLL_RESTART_MAX_MS = 60_000;
 
 export const TELEGRAM_VOICE_MAX_BYTES = 25 * 1024 * 1024;
 
@@ -223,6 +227,10 @@ async function sendTelegramMessage(
       parse_mode: 'Markdown',
     });
   } catch (err) {
+    // Only a 400 can mean bad Markdown. After any other error the message may
+    // have arrived, or a second try would fail as well.
+    if (err instanceof GrammyError && err.error_code !== 400) throw err;
+    if (err instanceof HttpError) throw err;
     // Fallback: send as plain text if Markdown parsing fails
     logger.debug({ err }, 'Markdown send failed, falling back to plain text');
     await api.sendMessage(chatId, text, options);
@@ -243,6 +251,8 @@ export class TelegramChannel implements Channel {
   name = 'telegram';
 
   private bot: Bot | null = null;
+  private connected = false;
+  private pollProblem: string | null = null;
   private opts: TelegramChannelOpts;
   private botToken: string;
   private webhookUrl: string | null;
@@ -278,6 +288,7 @@ export class TelegramChannel implements Channel {
     } else {
       await this.startPolling();
     }
+    this.connected = true;
     this.startLifePromptDelivery();
   }
 
@@ -1082,23 +1093,51 @@ export class TelegramChannel implements Channel {
   }
 
   private async startPolling(): Promise<void> {
+    const bot = this.bot!;
     // Delete any leftover webhook from a previous webhook-mode run
-    await this.bot!.api.deleteWebhook();
+    await bot.api.deleteWebhook();
 
-    return new Promise<void>((resolve) => {
-      this.bot!.start({
-        onStart: (botInfo) => {
-          logger.info(
-            { username: botInfo.username, id: botInfo.id },
-            'Telegram bot connected (polling)',
-          );
-          console.log(`\n  Telegram bot: @${botInfo.username}`);
-          console.log(
-            `  Send /chatid to the bot to get a chat's registration ID\n`,
-          );
-          resolve();
-        },
-      });
+    return new Promise<void>((resolve, reject) => {
+      let started = false;
+      const onStart = (botInfo: { username: string; id: number }) => {
+        this.pollProblem = null;
+        logger.info(
+          { username: botInfo.username, id: botInfo.id },
+          'Telegram bot connected (polling)',
+        );
+        if (started) return;
+        started = true;
+        console.log(`\n  Telegram bot: @${botInfo.username}`);
+        console.log(
+          `  Send /chatid to the bot to get a chat's registration ID\n`,
+        );
+        resolve();
+      };
+
+      // grammY stops for good when Telegram answers a poll with 401 or 409,
+      // for example while another process polls with the same token.
+      const poll = async () => {
+        let delay = POLL_RESTART_MS;
+        while (this.bot === bot) {
+          const startedAt = Date.now();
+          try {
+            await bot.start({ onStart });
+            return; // stopped by disconnect()
+          } catch (err) {
+            if (!started) return reject(err);
+            this.pollProblem = err instanceof Error ? err.message : String(err);
+            if (Date.now() - startedAt > POLL_RESTART_MAX_MS)
+              delay = POLL_RESTART_MS;
+            logger.error(
+              { err, delay },
+              'Telegram polling stopped, no messages are received until it restarts',
+            );
+          }
+          await new Promise((resume) => setTimeout(resume, delay));
+          delay = Math.min(delay * 2, POLL_RESTART_MAX_MS);
+        }
+      };
+      void poll();
     });
   }
 
@@ -1161,30 +1200,36 @@ export class TelegramChannel implements Channel {
 
   async sendMessage(jid: string, text: string): Promise<void> {
     if (!this.bot) {
-      logger.warn('Telegram bot not initialized');
-      return;
+      throw new SendError('Telegram bot not connected', { unsent: text });
     }
 
-    try {
-      const numericId = jid.replace(/^tg:/, '');
+    const numericId = jid.replace(/^tg:/, '');
 
-      // Telegram has a 4096 character limit per message — split if needed
-      const MAX_LENGTH = 4096;
-      if (text.length <= MAX_LENGTH) {
-        await sendTelegramMessage(this.bot.api, numericId, text);
-      } else {
-        for (let i = 0; i < text.length; i += MAX_LENGTH) {
-          await sendTelegramMessage(
-            this.bot.api,
-            numericId,
-            text.slice(i, i + MAX_LENGTH),
-          );
-        }
+    // Telegram has a 4096 character limit per message — split if needed
+    const MAX_LENGTH = 4096;
+    for (let i = 0; i < text.length; i += MAX_LENGTH) {
+      try {
+        await sendTelegramMessage(
+          this.bot.api,
+          numericId,
+          text.slice(i, i + MAX_LENGTH),
+        );
+      } catch (err) {
+        // 400: no such chat or bad text. 403: the bot is blocked or removed.
+        const permanent =
+          err instanceof GrammyError && [400, 403].includes(err.error_code);
+        throw new SendError(
+          `Failed to send Telegram message: ${err instanceof Error ? err.message : String(err)}`,
+          {
+            unsent: text.slice(i),
+            partlySent: i > 0,
+            permanent,
+            cause: err,
+          },
+        );
       }
-      logger.info({ jid, length: text.length }, 'Telegram message sent');
-    } catch (err) {
-      logger.error({ jid, err }, 'Failed to send Telegram message');
     }
+    logger.info({ jid, length: text.length }, 'Telegram message sent');
   }
 
   /**
@@ -1904,7 +1949,11 @@ export class TelegramChannel implements Channel {
   }
 
   isConnected(): boolean {
-    return this.bot !== null;
+    return this.connected;
+  }
+
+  receiveProblem(): string | null {
+    return this.pollProblem;
   }
 
   getLifePromptConsumer(): LifePromptDeliveryConsumer | null {
@@ -1936,6 +1985,7 @@ export class TelegramChannel implements Channel {
 
   async disconnect(): Promise<void> {
     this.stopLifePromptDelivery();
+    this.connected = false;
     if (this.bot) {
       if (this.useWebhook) {
         // Delete webhook registration so Telegram stops sending updates
@@ -1954,7 +2004,10 @@ export class TelegramChannel implements Channel {
           logger.info('Telegram webhook server closed');
         }
       } else {
-        this.bot.stop();
+        // Not awaited: it calls Telegram, which may be out of reach.
+        Promise.resolve(this.bot.stop()).catch((err) =>
+          logger.warn({ err }, 'Failed to tell Telegram that polling stopped'),
+        );
       }
       this.bot = null;
       logger.info('Telegram bot stopped');

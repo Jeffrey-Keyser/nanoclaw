@@ -101,11 +101,37 @@ export interface TaskRunLog {
 
 // --- Channel abstraction ---
 
+/** A channel could not send all of a message. `unsent` is what is missing. */
+export class SendError extends Error {
+  readonly unsent: string;
+  readonly partlySent: boolean;
+  /** The channel refused it, so sending it again cannot help. */
+  readonly permanent: boolean;
+
+  constructor(
+    message: string,
+    details: {
+      unsent: string;
+      partlySent?: boolean;
+      permanent?: boolean;
+      cause?: unknown;
+    },
+  ) {
+    super(message, { cause: details.cause });
+    this.unsent = details.unsent;
+    this.partlySent = details.partlySent ?? false;
+    this.permanent = details.permanent ?? false;
+  }
+}
+
 export interface Channel {
   name: string;
   connect(): Promise<void>;
+  /** Rejects, with a SendError if it can say more, when not all was sent. */
   sendMessage(jid: string, text: string): Promise<void>;
   isConnected(): boolean;
+  // Optional: why messages to the bot are not coming in, or null.
+  receiveProblem?(): string | null;
   ownsJid(jid: string): boolean;
   disconnect(): Promise<void>;
   // Optional: typing indicator. Channels that support it implement it.

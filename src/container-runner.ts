@@ -340,6 +340,16 @@ export async function runContainerAgent(
       timeout = setTimeout(killOnTimeout, timeoutMs);
     };
 
+    const outputFailed = () => {
+      const err = readerState.outputError!;
+      log.error({ sessionName, err }, 'Failed to handle agent output');
+      resolve({
+        status: 'error',
+        result: null,
+        error: `Failed to handle agent output: ${err.message}`,
+      });
+    };
+
     const doPoll = () => {
       pollOutput(
         outputFile,
@@ -400,6 +410,7 @@ export async function runContainerAgent(
             'Session timed out after output (idle cleanup)',
           );
           readerState.outputChain.then(() => {
+            if (readerState.outputError) return outputFailed();
             resolve({
               status: 'success',
               result: null,
@@ -437,10 +448,9 @@ export async function runContainerAgent(
         ``,
       ];
 
-      // Determine exit status from whether we got output or not.
-      // Filter out agent-runner's own log lines (written to stderr via
-      // console.error) so that normal operational logging doesn't trigger
-      // a false error. Only genuine error output should count.
+      // agent-runner always writes a result frame, even for an empty result
+      // or a failure, so no frame means it was cut off, for example killed
+      // for memory. Its own log lines on stderr do not explain that.
       const unexpectedStderr = stderr
         .split('\n')
         .filter((line) => line.length > 0 && !line.startsWith('[agent-runner]'))
@@ -448,8 +458,7 @@ export async function runContainerAgent(
 
       const isError =
         !readerState.hadStreamingOutput &&
-        readerState.stdout.indexOf(OUTPUT_START_MARKER) === -1 &&
-        unexpectedStderr.length > 0;
+        readerState.stdout.indexOf(OUTPUT_START_MARKER) === -1;
 
       if (isVerbose || isError) {
         logLines.push(
@@ -500,7 +509,9 @@ export async function runContainerAgent(
         resolve({
           status: 'error',
           result: null,
-          error: `Session exited with error: ${unexpectedStderr.slice(-200)}`,
+          error: unexpectedStderr
+            ? `Session exited with error: ${unexpectedStderr.slice(-200)}`
+            : 'Session ended without a result',
         });
         return;
       }
@@ -508,6 +519,7 @@ export async function runContainerAgent(
       // Streaming mode: wait for output chain to settle
       if (onOutput) {
         readerState.outputChain.then(() => {
+          if (readerState.outputError) return outputFailed();
           log.info(
             { sessionName, duration, newSessionId: readerState.newSessionId },
             'Session completed (streaming mode)',

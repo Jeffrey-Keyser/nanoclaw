@@ -34,6 +34,7 @@ export class GroupQueue {
   private waitingGroups: string[] = [];
   private processMessagesFn: ((groupJid: string) => Promise<boolean>) | null =
     null;
+  private giveUpFn: ((groupJid: string) => void) | null = null;
   private shuttingDown = false;
 
   private getGroup(groupJid: string): GroupState {
@@ -57,6 +58,11 @@ export class GroupQueue {
 
   setProcessMessagesFn(fn: (groupJid: string) => Promise<boolean>): void {
     this.processMessagesFn = fn;
+  }
+
+  /** Called when messages stay unanswered after the last retry. */
+  setGiveUpFn(fn: (groupJid: string) => void): void {
+    this.giveUpFn = fn;
   }
 
   enqueueMessageCheck(groupJid: string): void {
@@ -250,6 +256,7 @@ export class GroupQueue {
         'Max retries exceeded, dropping messages (will retry on next incoming message)',
       );
       state.retryCount = 0;
+      this.giveUpFn?.(groupJid);
       return;
     }
 

@@ -6,7 +6,7 @@
  *   - Priority levels: critical, high, normal, low (controls send order)
  *   - Batching: messages with matching batch_key within batch_window are aggregated
  *   - Rate limiting: max N messages per recipient per time window
- *   - Retry logic: exponential backoff, max 3 retries
+ *   - Retry logic: 3 quick retries, then for about a day (see outbox.ts)
  *   - Delivery logging to SQLite
  */
 import crypto from 'crypto';
@@ -14,21 +14,27 @@ import { createServer, IncomingMessage, Server, ServerResponse } from 'http';
 
 import {
   countRecentMessages,
-  getBatchedMessages,
   getAgentEvent,
   listToolEventsForAgencyHq,
   getOutboundMessage,
   insertOutboundMessage,
-  updateMessageStatus,
 } from './db/index.js';
 import type {
   MessagePriority,
   MessageTemplate,
-  OutboundMessage,
   ToolEventsQuery,
 } from './db/index.js';
 import { logger } from './logger.js';
-import { Channel } from './types.js';
+import {
+  deliverNow,
+  scheduleBatchFlush,
+  startOutbox,
+  stopOutbox,
+  type SendFn,
+} from './outbox.js';
+import { Channel, SendError } from './types.js';
+
+export { renderTemplate } from './outbox.js';
 
 // --- Config ---
 
@@ -38,26 +44,7 @@ const RATE_LIMIT_WINDOW_MS = parseInt(
   process.env.MESSAGE_RATE_LIMIT_WINDOW_MS || '60000',
   10,
 );
-const MAX_RETRIES = 3;
 const DEFAULT_BATCH_WINDOW_MS = 300_000; // 5 minutes
-
-// --- Template rendering ---
-
-const TEMPLATE_RENDERERS: Record<MessageTemplate, (content: string) => string> =
-  {
-    alert: (content) => `🚨 *Alert*\n\n${content}`,
-    digest: (content) => `📋 *Digest*\n\n${content}`,
-    notification: (content) => `🔔 ${content}`,
-    custom: (content) => content,
-  };
-
-export function renderTemplate(
-  template: MessageTemplate,
-  content: string,
-): string {
-  const renderer = TEMPLATE_RENDERERS[template];
-  return renderer ? renderer(content) : content;
-}
 
 // --- Request validation ---
 
@@ -252,127 +239,19 @@ function validateToolEventsQuery(
   return { ok: true, data: query };
 }
 
-// --- Batching ---
-
-const batchTimers = new Map<string, ReturnType<typeof setTimeout>>();
-
-function scheduleBatchFlush(
-  batchKey: string,
-  windowMs: number,
-  sendFn: (jid: string, text: string) => Promise<void>,
-): void {
-  // Don't reschedule if timer already exists
-  if (batchTimers.has(batchKey)) return;
-
-  const timer = setTimeout(async () => {
-    batchTimers.delete(batchKey);
-    await flushBatch(batchKey, sendFn);
-  }, windowMs);
-
-  batchTimers.set(batchKey, timer);
-}
-
-async function flushBatch(
-  batchKey: string,
-  sendFn: (jid: string, text: string) => Promise<void>,
-): Promise<void> {
-  const messages = getBatchedMessages(batchKey);
-  if (messages.length === 0) return;
-
-  // Group by recipient
-  const byRecipient = new Map<string, OutboundMessage[]>();
-  for (const msg of messages) {
-    const list = byRecipient.get(msg.recipient_id) ?? [];
-    list.push(msg);
-    byRecipient.set(msg.recipient_id, list);
-  }
-
-  for (const [recipientId, msgs] of byRecipient) {
-    const rendered = msgs.map((m) =>
-      renderTemplate(m.template as MessageTemplate, m.content),
-    );
-    const combined =
-      rendered.length === 1
-        ? rendered[0]
-        : `📦 *Batched messages (${rendered.length})*\n\n${rendered.map((r, i) => `${i + 1}. ${r}`).join('\n\n')}`;
-
-    try {
-      await sendFn(recipientId, combined);
-      for (const m of msgs) updateMessageStatus(m.id, 'sent');
-      logger.info(
-        { batchKey, recipientId, count: msgs.length },
-        'Batch flushed',
-      );
-    } catch (err) {
-      const errMsg =
-        err instanceof Error ? err.message : 'Unknown delivery error';
-      for (const m of msgs) updateMessageStatus(m.id, 'failed', errMsg);
-      logger.error({ batchKey, recipientId, err }, 'Batch delivery failed');
-    }
-  }
-}
-
-// --- Retry logic ---
-
-function retryDelay(retryCount: number): number {
-  // Exponential backoff: 1s, 2s, 4s
-  return Math.min(1000 * Math.pow(2, retryCount), 8000);
-}
-
-async function deliverWithRetry(
-  msg: OutboundMessage,
-  sendFn: (jid: string, text: string) => Promise<void>,
-): Promise<void> {
-  const text = renderTemplate(msg.template as MessageTemplate, msg.content);
-
-  for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
-    try {
-      updateMessageStatus(msg.id, 'sending');
-      await sendFn(msg.recipient_id, text);
-      updateMessageStatus(msg.id, 'sent');
-      logger.info(
-        { messageId: msg.id, recipient: msg.recipient_id, attempt },
-        'Message delivered',
-      );
-      return;
-    } catch (err) {
-      const errMsg =
-        err instanceof Error ? err.message : 'Unknown delivery error';
-
-      if (attempt < MAX_RETRIES) {
-        logger.warn(
-          { messageId: msg.id, attempt, err },
-          'Delivery failed, retrying',
-        );
-        updateMessageStatus(msg.id, 'failed', errMsg);
-        await new Promise((resolve) =>
-          setTimeout(resolve, retryDelay(attempt)),
-        );
-        // Reset to pending for next attempt
-        updateMessageStatus(msg.id, 'pending');
-      } else {
-        updateMessageStatus(msg.id, 'failed', errMsg);
-        logger.error(
-          { messageId: msg.id, recipient: msg.recipient_id, err },
-          'Message delivery failed after max retries',
-        );
-      }
-    }
-  }
-}
-
 // --- Channel send function ---
 
 export type ChannelProvider = () => Channel[];
 
-function createSendFn(
-  channelProvider: ChannelProvider,
-): (jid: string, text: string) => Promise<void> {
-  return async (jid: string, text: string) => {
-    const channels = channelProvider();
-    const channel = channels.find((c) => c.ownsJid(jid) && c.isConnected());
+function createSendFn(channelProvider: ChannelProvider): SendFn {
+  return async (jid, text) => {
+    const owners = channelProvider().filter((c) => c.ownsJid(jid));
+    const channel = owners.find((c) => c.isConnected());
     if (!channel) {
-      throw new Error(`No connected channel for recipient: ${jid}`);
+      throw new SendError(`No connected channel for recipient: ${jid}`, {
+        unsent: text,
+        permanent: owners.length === 0,
+      });
     }
     await channel.sendMessage(jid, text);
   };
@@ -414,7 +293,7 @@ function jsonResponse(
 async function handlePostMessage(
   req: IncomingMessage,
   res: ServerResponse,
-  sendFn: (jid: string, text: string) => Promise<void>,
+  sendFn: SendFn,
 ): Promise<void> {
   let body: unknown;
   try {
@@ -455,7 +334,9 @@ async function handlePostMessage(
     content: data.content,
     priority: data.priority || 'normal',
     status: isBatched ? 'batched' : 'pending',
-    scheduled_for: data.scheduled_for || null,
+    scheduled_for: data.scheduled_for
+      ? new Date(data.scheduled_for).toISOString()
+      : null,
     batch_key: data.batch_key || null,
     batch_window: batchWindow,
     created_at: now,
@@ -471,7 +352,7 @@ async function handlePostMessage(
     return;
   }
 
-  // Scheduled messages — store as pending for later processing
+  // Scheduled messages — the outbox sends them when they are due
   if (data.scheduled_for) {
     jsonResponse(res, 201, {
       id,
@@ -482,13 +363,10 @@ async function handlePostMessage(
   }
 
   // Immediate delivery with retry
-  const msg = getOutboundMessage(id);
-  if (msg) {
-    // Fire and forget — respond immediately, deliver async
-    deliverWithRetry(msg, sendFn).catch((err) =>
-      logger.error({ messageId: id, err }, 'Async delivery error'),
-    );
-  }
+  // Fire and forget — respond immediately, deliver async
+  deliverNow(id, sendFn).catch((err) =>
+    logger.error({ messageId: id, err }, 'Async delivery error'),
+  );
 
   jsonResponse(res, 201, { id, status: 'pending' });
 }
@@ -567,6 +445,7 @@ export function startMessageApi(
   agentEventSink?: AgentEventSink,
 ): Promise<Server> {
   const sendFn = createSendFn(channelProvider);
+  startOutbox(sendFn);
 
   return new Promise((resolve, reject) => {
     httpServer = createServer(async (req, res) => {
@@ -661,11 +540,7 @@ export function startMessageApi(
 
 export function stopMessageApi(): Promise<void> {
   return new Promise((resolve) => {
-    // Clear any pending batch timers
-    for (const timer of batchTimers.values()) {
-      clearTimeout(timer);
-    }
-    batchTimers.clear();
+    stopOutbox();
 
     if (httpServer) {
       const server = httpServer;
@@ -683,8 +558,6 @@ export {
   validateToolEventsQuery as _validateToolEventsQuery,
   handlePostMessage as _handlePostMessage,
   handleGetToolEvents as _handleGetToolEvents,
-  deliverWithRetry as _deliverWithRetry,
-  flushBatch as _flushBatch,
   RATE_LIMIT_MAX as _RATE_LIMIT_MAX,
   RATE_LIMIT_WINDOW_MS as _RATE_LIMIT_WINDOW_MS,
 };

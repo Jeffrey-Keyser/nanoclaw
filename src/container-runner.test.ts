@@ -120,6 +120,23 @@ const testInput = {
   isMain: false,
 };
 
+function mockOutputFile(outputData: string) {
+  let statCalls = 0;
+  vi.mocked(fs.statSync).mockImplementation(() => {
+    statCalls++;
+    return {
+      size: statCalls > 1 ? outputData.length : 0,
+      isDirectory: () => false,
+    } as fs.Stats;
+  });
+  vi.mocked(fs.openSync).mockReturnValue(99);
+  vi.mocked(fs.readSync).mockImplementation((_fd, buffer: ArrayBufferView) => {
+    const data = Buffer.from(outputData);
+    data.copy(Buffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength));
+    return data.length;
+  });
+}
+
 describe('tmux session runner', () => {
   beforeEach(() => {
     vi.useFakeTimers();
@@ -191,7 +208,7 @@ describe('tmux session runner', () => {
     );
   });
 
-  it('does not flag stderr containing only agent-runner logs as error', async () => {
+  it('does not report agent-runner logs as the error', async () => {
     // Session exits after first poll
     let pollCount = 0;
     vi.mocked(hasSession).mockImplementation(() => {
@@ -206,9 +223,6 @@ describe('tmux session runner', () => {
       '[agent-runner] Close sentinel received, exiting',
     ].join('\n');
 
-    // No streaming output markers in stdout — session ran but produced
-    // no output (e.g. an IPC-only task). Without the stderr fix this
-    // would be mis-detected as an error because stderr is non-empty.
     vi.mocked(fs.statSync).mockReturnValue({
       size: 0,
       isDirectory: () => false,
@@ -230,9 +244,8 @@ describe('tmux session runner', () => {
     await vi.advanceTimersByTimeAsync(2000);
 
     const result = await resultPromise;
-    // Should NOT be an error — agent-runner log lines are expected on stderr
-    // and should be filtered out from the error detection
-    expect(result.status).toBe('success');
+    // It was cut off before its result, which every agent-runner exit writes.
+    expect(result.error).toBe('Session ended without a result');
   });
 
   it('flags stderr with non-agent-runner errors as error', async () => {
@@ -268,6 +281,55 @@ describe('tmux session runner', () => {
     // Should be an error — genuine error on stderr
     expect(result.status).toBe('error');
     expect(result.error).toContain('Cannot find module');
+  });
+
+  it('reports an agent that ended without a result, such as one killed for memory', async () => {
+    let pollCount = 0;
+    vi.mocked(hasSession).mockImplementation(() => ++pollCount <= 1);
+    vi.mocked(fs.statSync).mockReturnValue({
+      size: 0,
+      isDirectory: () => false,
+    } as fs.Stats);
+    vi.mocked(fs.readFileSync).mockImplementation(
+      (() => '') as typeof fs.readFileSync,
+    );
+
+    const resultPromise = runContainerAgent(
+      testGroup,
+      testInput,
+      () => {},
+      vi.fn(async () => {}),
+    );
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(await resultPromise).toMatchObject({
+      status: 'error',
+      error: 'Session ended without a result',
+    });
+  });
+
+  it('finishes when handling the output fails', async () => {
+    let pollCount = 0;
+    vi.mocked(hasSession).mockImplementation(() => ++pollCount <= 1);
+    mockOutputFile(
+      `${OUTPUT_START_MARKER}\n{"status":"success","result":"hello"}\n${OUTPUT_END_MARKER}\n`,
+    );
+
+    const settled = vi.fn();
+    void runContainerAgent(
+      testGroup,
+      testInput,
+      () => {},
+      vi.fn().mockRejectedValue(new Error('database is locked')),
+    ).then(settled);
+    await vi.advanceTimersByTimeAsync(2000);
+
+    expect(settled).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: 'error',
+        error: 'Failed to handle agent output: database is locked',
+      }),
+    );
   });
 
   it('timeout with no output resolves as error', async () => {

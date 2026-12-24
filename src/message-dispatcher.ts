@@ -29,6 +29,7 @@ import {
   recoverCaptureAgentEvents,
   setSession,
 } from './db/index.js';
+import { sendOrQueue } from './outbox.js';
 import { findChannel, formatMessages } from './router.js';
 import { isTriggerAllowed, loadSenderAllowlist } from './sender-allowlist.js';
 import {
@@ -126,7 +127,7 @@ async function processGroupMessages(chatJid: string): Promise<boolean> {
     timezone: TIMEZONE,
     deps: {
       sendMessage: (text) =>
-        channel?.sendMessage(chatJid, text) ?? Promise.resolve(),
+        channel ? sendOrQueue(channel, chatJid, text) : Promise.resolve(),
       setTyping: (typing) =>
         channel?.setTyping?.(chatJid, typing) ?? Promise.resolve(),
       runAgent: (prompt, onOutput) =>
@@ -237,7 +238,7 @@ async function processGroupMessages(chatJid: string): Promise<boolean> {
             seenResultHashes.add(hash);
             capturedOutputs.push(text);
             if (!isCaptureExecution) {
-              await channel!.sendMessage(chatJid, text);
+              await sendOrQueue(channel!, chatJid, text);
               outputSentToUser = true;
             }
           }
@@ -541,4 +542,15 @@ export function recoverPendingMessages(): void {
  */
 export function initDispatcher(): void {
   queue.setProcessMessagesFn(processGroupMessages);
+  queue.setGiveUpFn((chatJid) => {
+    const channel = findChannel(channels, chatJid);
+    if (!channel) return;
+    sendOrQueue(
+      channel,
+      chatJid,
+      'I could not answer: the agent kept failing. Send any message and I will try again.',
+    ).catch((err) =>
+      logger.error({ err, chatJid }, 'Failed to report an unanswered message'),
+    );
+  });
 }

@@ -62,8 +62,8 @@ export function getOutboundMessage(id: string): OutboundMessage | undefined {
     | undefined;
 }
 
-/** Get pending messages ready to send, ordered by priority then age. */
-export function getPendingMessages(limit: number = 50): OutboundMessage[] {
+/** Get messages whose time to send, or to send again, has come. */
+export function getDueMessages(limit: number = 50): OutboundMessage[] {
   const priorityOrder = `CASE priority
     WHEN 'critical' THEN 0
     WHEN 'high' THEN 1
@@ -73,20 +73,19 @@ export function getPendingMessages(limit: number = 50): OutboundMessage[] {
   return db
     .prepare(
       `SELECT * FROM outbound_messages
-       WHERE status = 'pending'
-         AND (scheduled_for IS NULL OR scheduled_for <= ?)
+       WHERE status IN ('pending', 'failed') AND scheduled_for <= ?
        ORDER BY ${priorityOrder}, created_at
        LIMIT ?`,
     )
     .all(new Date().toISOString(), limit) as OutboundMessage[];
 }
 
-/** Get batched messages matching a batch key that are within their batch window. */
+/** Get the messages still waiting for the end of their batch window. */
 export function getBatchedMessages(batchKey: string): OutboundMessage[] {
   return db
     .prepare(
       `SELECT * FROM outbound_messages
-       WHERE batch_key = ? AND status IN ('pending', 'batched')
+       WHERE batch_key = ? AND status = 'batched'
        ORDER BY created_at`,
     )
     .all(batchKey) as OutboundMessage[];
@@ -115,6 +114,41 @@ export function updateMessageStatus(
       id,
     );
   }
+}
+
+/** Set when to send a message next; null when it is not to be sent again. */
+export function rescheduleMessage(id: string, at: string | null): void {
+  db.prepare('UPDATE outbound_messages SET scheduled_for = ? WHERE id = ?').run(
+    at,
+    id,
+  );
+}
+
+/** Replace a message with the part of its rendered text still to be sent. */
+export function replaceMessageContent(id: string, content: string): void {
+  db.prepare(
+    `UPDATE outbound_messages SET content = ?, template = 'custom' WHERE id = ?`,
+  ).run(content, id);
+}
+
+/**
+ * Make messages that the last process left unsent due now. One that was due
+ * more than a day ago is out of date, so mark it failed instead.
+ */
+export function recoverOutboundMessages(now = Date.now()): void {
+  db.prepare(
+    `UPDATE outbound_messages
+     SET status = 'failed', scheduled_for = NULL,
+         error_message = 'Not sent: more than a day late'
+     WHERE (status IN ('pending', 'batched', 'sending')
+            OR (status = 'failed' AND scheduled_for IS NOT NULL))
+       AND COALESCE(scheduled_for, created_at) < ?`,
+  ).run(new Date(now - 24 * 60 * 60 * 1000).toISOString());
+  db.prepare(
+    `UPDATE outbound_messages SET status = 'pending', scheduled_for = ?
+     WHERE status IN ('batched', 'sending')
+        OR (status = 'pending' AND scheduled_for IS NULL)`,
+  ).run(new Date(now).toISOString());
 }
 
 /** Count messages sent to a recipient within a time window (for rate limiting). */

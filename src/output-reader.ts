@@ -21,6 +21,7 @@ export interface OutputReaderState {
   parseBuffer: string;
   newSessionId: string | undefined;
   outputChain: Promise<void>;
+  outputError: Error | null;
   hadStreamingOutput: boolean;
 }
 
@@ -32,6 +33,7 @@ export function createOutputReaderState(): OutputReaderState {
     parseBuffer: '',
     newSessionId: undefined,
     outputChain: Promise.resolve(),
+    outputError: null,
     hadStreamingOutput: false,
   };
 }
@@ -100,7 +102,14 @@ export function pollOutput(
             }
             state.hadStreamingOutput = true;
             resetTimeout();
-            state.outputChain = state.outputChain.then(() => onOutput(parsed));
+            // A rejected chain would never settle the run, and so would block
+            // its group for good.
+            state.outputChain = state.outputChain
+              .then(() => onOutput(parsed))
+              .catch((err: unknown) => {
+                state.outputError ??=
+                  err instanceof Error ? err : new Error(String(err));
+              });
           } catch (err) {
             log.warn(
               { sessionName, error: err },

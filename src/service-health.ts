@@ -71,6 +71,14 @@ export function buildServiceHealthSnapshot(
   } else if (!channels.some((channel) => channel.isConnected())) {
     degradedReasons.push('no channels connected');
   }
+  for (const channel of channels) {
+    const problem = channel.receiveProblem?.();
+    if (problem) {
+      degradedReasons.push(
+        `${channel.name} is not receiving messages: ${problem}`,
+      );
+    }
+  }
   if (
     subsystems.some(
       (subsystem) =>

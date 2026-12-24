@@ -49,6 +49,7 @@ import {
   shouldDropMessage,
 } from './sender-allowlist.js';
 import { startMessageApi, stopMessageApi } from './message-api.js';
+import { sendOrQueue } from './outbox.js';
 import { initSkillRegistry, shutdownSkillRegistry } from './skill-registry.js';
 import {
   startDispatchLoop,
@@ -432,7 +433,7 @@ export async function initApp(): Promise<void> {
       return;
     }
     const text = formatOutbound(rawText);
-    if (text) await channel.sendMessage(jid, text);
+    if (text) await sendOrQueue(channel, jid, text);
   };
   const notificationBatcher = new NotificationBatcher(sendMessageFn);
 
@@ -530,7 +531,7 @@ export async function initApp(): Promise<void> {
     sendMessage: (jid, text) => {
       const channel = findChannel(channels, jid);
       if (!channel) throw new Error(`No channel for JID: ${jid}`);
-      return channel.sendMessage(jid, text);
+      return sendOrQueue(channel, jid, text);
     },
     registeredGroups: () => state.registeredGroups,
     registerGroup,

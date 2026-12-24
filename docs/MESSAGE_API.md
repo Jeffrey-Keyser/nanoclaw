@@ -183,7 +183,9 @@ Default: 10 messages per recipient per 60 seconds. Configure via:
 
 ## Retry Logic
 
-Failed deliveries are retried up to 3 times with exponential backoff (1s, 2s, 4s). All delivery attempts are logged in the `outbound_messages` SQLite table.
+A message Telegram cannot take is retried 3 times (after 1s, 2s and 4s), then after a minute, and then at growing intervals of up to an hour for about a day. While it waits, its status is `failed` and the `outbound_messages` table has the time of the next try in `scheduled_for`. A message Telegram refuses, for example because the bot is blocked, is not retried.
+
+Scheduled, batched and undelivered messages survive a restart. One that is more than a day late by then is marked `failed` and not sent.
 
 ## Database Schema
 

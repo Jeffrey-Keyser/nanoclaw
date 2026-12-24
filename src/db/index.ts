@@ -129,9 +129,12 @@ export {
   OutboundMessage,
   countRecentMessages,
   getBatchedMessages,
+  getDueMessages,
   getOutboundMessage,
-  getPendingMessages,
   insertOutboundMessage,
+  recoverOutboundMessages,
+  replaceMessageContent,
+  rescheduleMessage,
   updateMessageStatus,
 } from './outbound-messages.js';
 
