@@ -64,6 +64,13 @@ server.tool(
     };
 
     writeIpcFile(MESSAGES_DIR, data);
+    if (process.env.NANOCLAW_SENT_MARKER) {
+      try {
+        fs.writeFileSync(process.env.NANOCLAW_SENT_MARKER, '');
+      } catch {
+        // The message is already queued; a lost marker only risks an extra reply.
+      }
+    }
 
     return { content: [{ type: 'text' as const, text: 'Message sent.' }] };
   },

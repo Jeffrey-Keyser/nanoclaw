@@ -88,9 +88,13 @@ export class CodexCliBackend implements RunnerBackend {
       }
     }
 
+    // A successful run may end without a closing message. The raw event stream
+    // is only useful as an error description, never as a reply.
+    const diagnostics =
+      result.exitCode === 0 ? '' : result.stderr.trim() || result.stdout.trim();
+
     return {
-      output:
-        output.trim() || result.stderr.trim() || result.stdout.trim() || null,
+      output: output.trim() || diagnostics || null,
       newSessionId: sessionId,
       exitCode: result.exitCode,
     };

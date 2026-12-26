@@ -10,6 +10,8 @@ interface McpConfigOptions {
   chatJid: string;
   groupFolder: string;
   isMain: boolean;
+  /** File the server creates once the agent has sent a message itself. */
+  sentMarkerPath: string;
 }
 
 /**
@@ -27,6 +29,7 @@ export function writeMcpConfig(options: McpConfigOptions): string {
           NANOCLAW_GROUP_FOLDER: options.groupFolder,
           NANOCLAW_IS_MAIN: options.isMain ? '1' : '0',
           NANOCLAW_IPC_DIR: process.env.NANOCLAW_IPC_DIR || '/workspace/ipc',
+          NANOCLAW_SENT_MARKER: options.sentMarkerPath,
         },
       },
     },
