@@ -61,6 +61,8 @@ export interface ContainerOutput {
   result: string | null;
   newSessionId?: string;
   error?: string;
+  /** The agent already sent a message with send_message during this run. */
+  messageSent?: boolean;
 }
 
 export interface VolumeMount {

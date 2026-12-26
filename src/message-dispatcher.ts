@@ -30,6 +30,7 @@ import {
   setSession,
 } from './db/index.js';
 import { sendOrQueue } from './outbox.js';
+import { isReceiptForSentMessage } from './reply-policy.js';
 import { findChannel, formatMessages } from './router.js';
 import { isTriggerAllowed, loadSenderAllowlist } from './sender-allowlist.js';
 import {
@@ -237,7 +238,16 @@ async function processGroupMessages(chatJid: string): Promise<boolean> {
           } else {
             seenResultHashes.add(hash);
             capturedOutputs.push(text);
-            if (!isCaptureExecution) {
+            if (
+              isReceiptForSentMessage({
+                messageSent: result.messageSent,
+                messageCount: missedMessages.length,
+                agentEventCount: agentEvents.length,
+              })
+            ) {
+              log.info('Agent already messaged the user, not sending receipt');
+              outputSentToUser = true;
+            } else if (!isCaptureExecution) {
               await sendOrQueue(channel!, chatJid, text);
               outputSentToUser = true;
             }

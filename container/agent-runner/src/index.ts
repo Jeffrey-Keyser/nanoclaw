@@ -28,6 +28,8 @@ interface ContainerOutput {
   result: string | null;
   newSessionId?: string;
   error?: string;
+  /** The agent already sent a message with send_message during this run. */
+  messageSent?: boolean;
 }
 
 const OUTPUT_START_MARKER = '---NANOCLAW_OUTPUT_START---';
@@ -111,11 +113,14 @@ async function main(): Promise<void> {
   }
 
   const __dirname = path.dirname(fileURLToPath(import.meta.url));
+  const sentMarkerPath = path.join('/tmp', `nanoclaw-sent-${process.pid}`);
+  fs.rmSync(sentMarkerPath, { force: true });
   const mcpConfigPath = writeMcpConfig({
     mcpServerPath: path.join(__dirname, 'ipc-mcp-stdio.js'),
     chatJid: input.chatJid,
     groupFolder: input.groupFolder,
     isMain: input.isMain,
+    sentMarkerPath,
   });
 
   try {
@@ -132,6 +137,7 @@ async function main(): Promise<void> {
       result: result.output,
       newSessionId: result.newSessionId,
       execution: result.execution,
+      messageSent: fs.existsSync(sentMarkerPath),
       error:
         result.exitCode === 0
           ? undefined
@@ -149,6 +155,7 @@ async function main(): Promise<void> {
     } catch {
       /* best effort */
     }
+    fs.rmSync(sentMarkerPath, { force: true });
   }
 }
 
